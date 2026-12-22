@@ -1,0 +1,177 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>4次元折り紙</title>
+<meta name="claude:search" content="立方体を4次元方向に何度も折るインタラクティブな折り紙。表面の点をタッチして内側へドラッグすると、その点が移動先に重なるように折れる。4D origami, tesseract, hypercube folding.">
+<style>
+:root{--bg:#fff;--fg:#1d1d1b;--line:#c9c7bf;--on:#e4efff;--onfg:#14508f;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#191918;--fg:#ecebe6;--line:#4a4944;--on:#14304f;--onfg:#a9cfff;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#191918;--fg:#ecebe6;--line:#4a4944;--on:#14304f;--onfg:#a9cfff;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+main{max-width:520px;margin:0 auto;padding:12px}
+button{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px;padding:8px 14px;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+.seg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 8px}
+.seg button[aria-pressed=true]{background:var(--on);color:var(--onfg);border-color:var(--onfg)}
+.bar{display:flex;flex-wrap:wrap;gap:8px}
+canvas{width:100%;height:min(62vh,420px);display:block;touch-action:none;cursor:crosshair;color:var(--fg)}
+#st{font-size:14px;margin:8px 0 10px;min-height:66px;white-space:pre-line}
+</style>
+<main>
+<div class="seg"><button id="m0" aria-pressed="true">折る</button><button id="m1" aria-pressed="false">視点を回す</button></div>
+<canvas id="c" role="img" aria-label="立方体。表面をタッチして内側へドラッグすると折れる。何度でも折れる"></canvas>
+<p id="st"></p>
+<div class="bar"><button id="un">ひとつ戻す</button><button id="rs">最初から</button></div>
+</main>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),ctx=cv.getContext('2d'),st=$('st'),b0=$('m0'),b1=$('m1');
+const reduce=document.documentElement.hasAttribute('data-reduce-motion')||matchMedia('(prefers-reduced-motion: reduce)').matches;
+const R=2.3,DW=8,LIFT=0.35,MAXF=6,PAL=['#378ADD','#D85A30','#1D9E75','#7F77DD','#BA7517','#D4537E','#639922','#878787'];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const f2=x=>(Math.round(x*100)/100).toFixed(2);
+const key=p=>p.map(x=>String(Math.round(x*1e3)/1e3+0)).join(',');
+const cubeFaces=[];
+for(let k=0;k<3;k++)for(const sg of[-1,1]){const u=(k+1)%3,w=(k+2)%3;cubeFaces.push([[-1,-1],[1,-1],[1,1],[-1,1]].map(([a,b])=>{const p=[0,0,0];p[k]=sg;p[u]=a;p[w]=b;return p}))}
+const init=()=>[{f:cubeFaces.map(v=>({v,cap:false})),w:0,c:0}];
+let pieces=init(),hist=[],G=null,P=null,Q=null,Pw=0,pS=false,qS=false,valid=false,T=0,anim=0,mode='fold',touch=null,px=0,py=0,last=0,raf=0,yaw=0.6,pitch=0.35,PD=[],CD=[],C3=[],why='';
+const V={};
+function upd(){V.W=cv.clientWidth;V.H=cv.clientHeight;V.k=0.38*Math.min(V.W,V.H);V.cy=Math.cos(yaw);V.sy=Math.sin(yaw);V.cx=Math.cos(pitch);V.sx=Math.sin(pitch)}
+function toView(d){const x1=d[0]*V.cy+d[2]*V.sy,z1=-d[0]*V.sy+d[2]*V.cy;return[x1,d[1]*V.cx-z1*V.sx,d[1]*V.sx+z1*V.cx]}
+function fromView(v){const y=v[1]*V.cx+v[2]*V.sx,z1=-v[1]*V.sx+v[2]*V.cx;return[v[0]*V.cy-z1*V.sy,y,v[0]*V.sy+z1*V.cy]}
+function toScr(v){const s=4/(4-v[2]);return[V.W/2+v[0]*s*V.k,V.H/2-v[1]*s*V.k,v[2]]}
+function pr(q){const s=DW/(DW-q[3]);return toScr(toView([q[0]*s/R,q[1]*s/R,q[2]*s/R]))}
+function pxy(e){const r=cv.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]}
+function rayTri(O,D,a,b,c){const e1=sub(b,a),e2=sub(c,a),p=cross(D,e2),det=dot(e1,p);if(Math.abs(det)<1e-12)return null;const inv=1/det,t0=sub(O,a),u=dot(t0,p)*inv;if(u<-1e-9||u>1+1e-9)return null;const q=cross(t0,e1),v=dot(D,q)*inv;if(v<-1e-9||u+v>1+1e-9)return null;const t=dot(e2,q)*inv;return t>1e-9?t:null}
+function nearest(O,D){let best=Infinity,bw=0;PD.forEach(pl=>{const a=pl.pts;for(let i=1;i<a.length-1;i++){const t=rayTri(O,D,a[0],a[i],a[i+1]);if(t!==null&&t<best){best=t;bw=pl.w}}});return best===Infinity?null:{t:best,w:bw}}
+function prepare(){upd();PD=[];CD=[];C3=[];const seen=new Set();
+const add=p=>{const k=key(p);if(!seen.has(k)){seen.add(k);CD.push({b:p,d:p.map(x=>x/R)});C3.push(p)}},mid=(a,b)=>[(a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2],extra=[];
+pieces.forEach(pc=>{const cen=[0,0,0];let cn=0;pc.f.forEach(fc=>{const v=fc.v,L=v.length,c=[0,0,0];PD.push({pts:v.map(p=>p.map(x=>x/R))});
+v.forEach((p,i)=>{add(p);add(mid(p,v[(i+1)%L]));for(let k=0;k<3;k++){c[k]+=p[k]/L;cen[k]+=p[k]}cn++});add(c)});extra.push(cen.map(x=>x/cn))});
+outline(pieces).edges.forEach(([a,b])=>{add(a);add(b);add(mid(a,b))});C3.push(...extra)}
+function pickP(sx,sy){const O=fromView([0,0,4]),X=(sx-V.W/2)/V.k,Y=-(sy-V.H/2)/V.k,dir=fromView([X/4,Y/4,-1]);
+let best=null,bd=24;
+CD.forEach(c=>{const s=toScr(toView(c.d)),dd=Math.hypot(s[0]-sx,s[1]-sy);if(dd<bd){const h=nearest(O,sub(c.d,O));if(h&&h.t>0.995){bd=dd;best=c}}});
+if(best)return{p:best.b.slice(),snap:true};
+const h=nearest(O,dir);if(!h)return null;
+return{p:[0,1,2].map(i=>(O[i]+h.t*dir[i])*R),snap:false}}
+function planes(pc){if(pc.pl)return pc.pl;const cen=[0,0,0];let cn=0;pc.f.forEach(fc=>fc.v.forEach(p=>{for(let k=0;k<3;k++)cen[k]+=p[k];cn++}));for(let k=0;k<3;k++)cen[k]/=cn;
+pc.pl=[];pc.f.forEach(fc=>{const v=fc.v;let n=[0,0,0];for(let i=0;i<v.length;i++){const a=v[i],b=v[(i+1)%v.length];n[0]+=(a[1]-b[1])*(a[2]+b[2]);n[1]+=(a[2]-b[2])*(a[0]+b[0]);n[2]+=(a[0]-b[0])*(a[1]+b[1])}
+const L=Math.hypot(n[0],n[1],n[2]);if(L<1e-9)return;n=n.map(x=>x/L);if(dot(n,sub(v[0],cen))<0)n=n.map(x=>-x);pc.pl.push({n,d:dot(n,v[0])})});return pc.pl}
+function inside(q){return pieces.some(pc=>planes(pc).every(o=>dot(o.n,q)-o.d<=1e-6))}
+function area(v){let n=[0,0,0];for(let i=0;i<v.length;i++){const c=cross(v[i],v[(i+1)%v.length]);for(let k=0;k<3;k++)n[k]+=c[k]}return Math.hypot(n[0],n[1],n[2])/2}
+function clip(poly,n,d,sd){const out=[],cap=[],L=poly.length,S=p=>{const s=sd*(dot(n,p)-d);return Math.abs(s)<1e-6?0:s};
+for(let i=0;i<L;i++){const a=poly[i],b=poly[(i+1)%L],sa=S(a),sb=S(b);if(sa>=0)out.push(a);if(sa===0)cap.push(a);if(sa*sb<0){const t=sa/(sa-sb),p=[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];out.push(p);cap.push(p)}}
+return{out:out.length>2&&area(out)>1e-7?out:[],cap}}
+function rayIn(o,dir){const res=[];pieces.forEach(pc=>{let a=-1e9,b=1e9;for(const f of planes(pc)){const dn=dot(f.n,dir),s=f.d-dot(f.n,o);if(Math.abs(dn)<1e-12){if(s<-1e-9){a=1;b=0;break}}else if(dn>0)b=Math.min(b,s/dn);else a=Math.max(a,s/dn)}if(a<=b)res.push([a,b])});return res}
+function uniq(a){const r=[];a.forEach(p=>{if(!r.some(q=>Math.hypot(q[0]-p[0],q[1]-p[1],q[2]-p[2])<1e-6))r.push(p)});return r}
+function order(a,n){const c=[0,0,0];a.forEach(p=>{for(let i=0;i<3;i++)c[i]+=p[i]/a.length});const e=Math.abs(n[0])<0.8?[1,0,0]:[0,1,0];let u=cross(n,e);const L=Math.hypot(u[0],u[1],u[2]);u=u.map(x=>x/L);const v=cross(n,u);return a.map(p=>{const r=sub(p,c);return{p,a:Math.atan2(dot(r,v),dot(r,u))}}).sort((x,y)=>x.a-y.a).map(o=>o.p)}
+function splitPiece(pc,n,d,col){let mn=1e9,mx=-1e9;pc.f.forEach(fc=>fc.v.forEach(p=>{const s=dot(n,p)-d;mn=Math.min(mn,s);mx=Math.max(mx,s)}));
+if(mn>=-1e-6)return{A:[{f:pc.f,w:pc.w,c:col}],B:[]};
+if(mx<=1e-6)return{A:[],B:[pc]};
+const fa=[],fb=[];let cp=[];
+pc.f.forEach(fc=>{const a=clip(fc.v,n,d,1),b=clip(fc.v,n,d,-1);if(a.out.length>2)fa.push({v:a.out,cap:false});if(b.out.length>2)fb.push({v:b.out,cap:false});cp=cp.concat(a.cap)});
+cp=uniq(cp);if(cp.length>2){const o=order(cp,n);fa.push({v:o,cap:true});fb.push({v:o,cap:true})}
+return{A:[{f:fa,w:pc.w,c:col}],B:[{f:fb,w:pc.w,c:pc.c}]}}
+function plan(p,q){let n=sub(p,q);const L=Math.hypot(...n);if(L<1e-6)return null;n=n.map(x=>x/L);
+const d=dot(n,[(p[0]+q[0])/2,(p[1]+q[1])/2,(p[2]+q[2])/2]);
+const c=Math.max(...pieces.map(pc=>pc.w))+0.5,col=hist.length+1,A=[],B=[];
+pieces.forEach(pc=>{const r=splitPiece(pc,n,d,col);A.push(...r.A);B.push(...r.B)});
+return A.length&&B.length?{n,d,c,A,B}:null}
+function posV(v,isA,th,g){if(!isA)return[v[0],v[1],v[2],0];const s=dot(g.n,v)-g.d,k=-s*(1-Math.cos(th));
+return[v[0]+k*g.n[0],v[1]+k*g.n[1],v[2]+k*g.n[2],s*Math.sin(th)*LIFT]}
+function commit(g){const np=[];
+g.A.forEach(pc=>np.push({f:pc.f.map(fc=>({v:fc.v.map(v=>posV(v,true,Math.PI,g).slice(0,3)),cap:false})),w:2*g.c-pc.w,c:pc.c}));
+g.B.forEach(pc=>np.push({f:pc.f.map(fc=>({v:fc.v,cap:false})),w:pc.w,c:pc.c}));
+hist.push({prev:pieces,g});pieces=np}
+function normal(v){const n=[0,0,0];for(let i=0;i<v.length;i++){const c=cross(v[i],v[(i+1)%v.length]);for(let k=0;k<3;k++)n[k]+=c[k]}const L=Math.hypot(...n);return L<1e-9?null:n.map(x=>x/L)}
+function subtract(poly,pl){if(pl.some(g=>poly.every(v=>dot(g.n,v)-g.d>=-1e-6)))return[poly];const out=[];let rest=poly;
+for(const g of pl){const o=clip(rest,g.n,g.d,1).out;if(o.length)out.push(o);rest=clip(rest,g.n,g.d,-1).out;if(!rest.length)break}return out}
+function surface(list){const info=list.map(pc=>{const cen=[0,0,0];let cn=0;pc.f.forEach(fc=>fc.v.forEach(p=>{for(let k=0;k<3;k++)cen[k]+=p[k];cn++}));for(let k=0;k<3;k++)cen[k]/=cn;
+const fs=[];pc.f.forEach(fc=>{let n=normal(fc.v);if(!n)return;if(dot(n,sub(fc.v[0],cen))<0)n=n.map(x=>-x);fs.push({v:fc.v,n,d:dot(n,fc.v[0])})});return fs});
+const out=[];info.forEach((fs,i)=>fs.forEach(f=>{let parts=[f.v];
+for(let j=0;j<info.length&&parts.length;j++){if(j===i)continue;let skip=false;const rest=[];
+for(const g of info[j]){if(f.v.every(v=>Math.abs(dot(g.n,v)-g.d)<1e-5)){if(dot(g.n,f.n)>0&&j>i)skip=true}else rest.push(g)}
+if(!skip&&rest.length)parts=parts.flatMap(x=>subtract(x,rest))}
+parts.forEach(v=>out.push({v,n:f.n,d:f.d}))}));return out}
+function features(fr){const lines=[];fr.forEach(f=>f.v.forEach((a,i)=>{const b=f.v[(i+1)%f.v.length];let u=sub(b,a);const L=Math.hypot(...u);if(L<1e-5)return;u=u.map(x=>x/L);
+let l=lines.find(l=>Math.hypot(...cross(u,l.u))<1e-4&&Math.hypot(...cross(sub(a,l.o),l.u))<1e-4);if(!l){l={u,o:a,s:[]};lines.push(l)}
+const t0=dot(sub(a,l.o),l.u),t1=dot(sub(b,l.o),l.u);l.s.push({a:Math.min(t0,t1),b:Math.max(t0,t1),f})}));
+const E=[];lines.forEach(l=>{const ts=l.s.flatMap(s=>[s.a,s.b]).sort((x,y)=>x-y),at=t=>[0,1,2].map(k=>l.o[k]+l.u[k]*t);let from=null,to=null;
+const flush=()=>{if(from!==null)E.push([at(from),at(to)]);from=null};
+for(let i=0;i<ts.length-1;i++){if(ts[i+1]-ts[i]<1e-5)continue;const m=(ts[i]+ts[i+1])/2,fs=l.s.filter(s=>s.a<m&&s.b>m).map(s=>s.f);
+const sharp=fs.some(g=>{const c=dot(g.n,fs[0].n);return Math.abs(c)<1-1e-4||Math.abs(g.d-Math.sign(c)*fs[0].d)>1e-3});
+if(!sharp){flush();continue}if(from===null)from=ts[i];to=ts[i+1]}flush()});return E}
+const OL=new WeakMap();
+function outline(list){let o=OL.get(list);if(!o){const fr=surface(list);o={fr,edges:features(fr)};OL.set(list,o)}return o}
+function clearTmp(){G=null;P=null;Q=null;valid=false;pS=false;qS=false;touch=null}
+function draw(){
+upd();const dpr=window.devicePixelRatio||1,cw=Math.round(V.W*dpr),ch=Math.round(V.H*dpr);
+if(cv.width!==cw||cv.height!==ch){cv.width=cw;cv.height=ch}
+ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,V.W,V.H);
+const th=Math.PI*T*T*(3-2*T),tc=getComputedStyle(cv).color||'#888',cam=[0,0,4];
+const view=(v,isA)=>{const q=G?posV(v,isA,th,G):[v[0],v[1],v[2],0],s=DW/(DW-q[3]);return toView([q[0]*s/R,q[1]*s/R,q[2]*s/R])};
+const path=a=>{ctx.beginPath();a.forEach((v,i)=>{const p=toScr(v);i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1])})};
+const list=[];(G?[[G.A,true],[G.B,false]]:[[pieces,false]]).forEach(([ps,isA])=>ps.forEach(pc=>pc.f.forEach(fc=>{const v=fc.v.map(x=>view(x,isA));list.push({v,col:pc.c,cap:fc.cap,z:v.reduce((s,p)=>s+p[2],0)/v.length+pc.w*1e-6})})));
+list.sort((a,b)=>a.z-b.z);ctx.lineJoin=ctx.lineCap='round';
+list.forEach(o=>{const col=PAL[o.col%PAL.length];path(o.v);ctx.closePath();ctx.globalAlpha=o.cap?0.06:0.13;ctx.fillStyle=col;ctx.fill();
+ctx.globalAlpha=o.cap?0.8:0.35;ctx.strokeStyle=o.cap?'#878787':col;ctx.lineWidth=1;ctx.setLineDash(o.cap?[4,3]:[]);ctx.stroke()});
+const groups=G&&anim!==0?[[outline(G.A),true],[outline(G.B),false]]:[[outline(pieces),false]];
+const occ=[];groups.forEach(([o,isA])=>o.fr.forEach(f=>occ.push(f.v.map(x=>view(x,isA)))));
+const hidden=p=>{const D=sub(p,cam);return occ.some(v=>{for(let i=1;i<v.length-1;i++){const t=rayTri(cam,D,v[0],v[i],v[i+1]);if(t!==null&&t<0.995)return true}return false})};
+const seg=[[],[]];groups.forEach(([o,isA])=>o.edges.forEach(([a,b])=>{const n=Math.max(1,Math.ceil(Math.hypot(...sub(b,a))/0.2)),at=t=>view([0,1,2].map(k=>a[k]+(b[k]-a[k])*t),isA);
+for(let i=0;i<n;i++)seg[hidden(at((i+0.5)/n))?0:1].push({v:[at(i/n),at((i+1)/n)],col:isA?'#D85A30':tc})}));
+seg.forEach((ss,vis)=>ss.forEach(e=>{path(e.v);ctx.strokeStyle=e.col;ctx.globalAlpha=vis?1:0.45;ctx.lineWidth=vis?2.4:1.2;ctx.setLineDash(vis?[]:[3,4]);ctx.stroke()}));
+ctx.setLineDash([]);ctx.globalAlpha=1;
+if(P&&Q){const ok=valid||anim!==0,pp=toScr(view(P,true)),qq=toScr(toView(Q.map(x=>x/R)));
+ctx.beginPath();ctx.moveTo(pp[0],pp[1]);ctx.lineTo(qq[0],qq[1]);ctx.strokeStyle=ok?'#5E5E5E':'#E24B4A';ctx.lineWidth=1.2;ctx.setLineDash([3,3]);ctx.stroke();ctx.setLineDash([]);
+ctx.font='500 14px sans-serif';
+[[pp,ok?'#D85A30':'#E24B4A','p',pS],[qq,ok?'#1D9E75':'#E24B4A','q',qS]].forEach(([pt,c,t,sn])=>{
+if(sn){ctx.beginPath();ctx.arc(pt[0],pt[1],10,0,7);ctx.strokeStyle=tc;ctx.lineWidth=1;ctx.stroke()}
+ctx.beginPath();ctx.arc(pt[0],pt[1],5.5,0,7);ctx.fillStyle=c;ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke();ctx.fillStyle=tc;ctx.fillText(t,pt[0]+9,pt[1]-9)})}
+}
+function msg(){const n=hist.length;let a;
+if(touch==='fold')a=valid?(n+1)+'回目: 指を離すと、p が q に重なるように折れます':why;
+else if(anim>0)a=(n+1)+'回目を折っています…';
+else if(anim<0)a='戻しています…';
+else if(n===0)a='立体の表面をタッチして、そのまま内側へドラッグ。立体の外側をドラッグすると視点が回ります';
+else if(n>=MAXF)a=MAXF+'回折りました。「ひとつ戻す」か「最初から」を押してください';
+else a=n+'回折りました。次の折りは、折り返した部分も含めて、見えている面をタッチ';
+if(touch==='fold'&&valid)a+='\np('+P.map(f2).join(', ')+') → q('+Q.map(f2).join(', ')+')';
+st.textContent=a}
+function loop(ts){raf=0;const dt=last?Math.min(0.05,(ts-last)/1000):1/60;last=ts;
+if(anim>0){T+=dt/1.6;if(T>=1){T=1;anim=0;commit(G);clearTmp();T=0}}
+else if(anim<0){T-=dt/1.6;if(T<=0){const h=hist.pop();pieces=h.prev;anim=0;clearTmp();T=0}}
+draw();msg();if(anim)raf=requestAnimationFrame(loop);else last=0}
+function kick(){if(!raf)raf=requestAnimationFrame(loop)}
+function updateQ(sx,sy){upd();const zp=toView(P.map(x=>x/R))[2],u=4-zp,X=(sx-V.W/2)/V.k,Y=-(sy-V.H/2)/V.k;
+const o=fromView([0,0,4]).map(x=>x*R),dir=fromView([X/4,Y/4,-1]).map(x=>x*R);
+let t=u,near=Infinity;rayIn(o,dir).forEach(([a,b])=>{const c=Math.min(b,Math.max(a,u));if(Math.abs(c-u)<near){near=Math.abs(c-u);t=c}});
+let q=[0,1,2].map(i=>o[i]+t*dir[i]),bd=0.22,sn=false;
+C3.forEach(g=>{if(Math.hypot(g[0]-P[0],g[1]-P[1],g[2]-P[2])<1e-6)return;const dd=Math.hypot(g[0]-q[0],g[1]-q[1],g[2]-q[2]);if(dd<bd){bd=dd;q=g.slice();sn=true}});
+Q=q;qS=sn;G=null;valid=false;
+if(Math.hypot(Q[0]-P[0],Q[1]-P[1],Q[2]-P[2])<=0.25)why='もう少し遠くまでドラッグしてください';
+else if(!inside(Q))why='指を立体の上に置いてください(赤は折れない)';
+else{const g=plan(P,Q);if(g){G=g;valid=true}else why='この位置では折り面が立体を切りません'}}
+cv.addEventListener('pointerdown',e=>{upd();const[sx,sy]=pxy(e);px=sx;py=sy;cv.setPointerCapture(e.pointerId);
+if(mode==='rot'||anim!==0||hist.length>=MAXF){touch='rot';return}
+prepare();const r=pickP(sx,sy);
+if(r){P=r.p;pS=r.snap;Q=P.slice();qS=false;valid=false;G=null;why='そのまま折り先までドラッグしてください';touch='fold'}else touch='rot';
+draw();msg()});
+cv.addEventListener('pointermove',e=>{if(!touch)return;const[sx,sy]=pxy(e);
+if(touch==='rot'){yaw+=(sx-px)*0.01;pitch=Math.max(-1.4,Math.min(1.4,pitch+(sy-py)*0.01));px=sx;py=sy}
+else updateQ(sx,sy);
+draw();msg()});
+const up=()=>{if(touch==='fold'){if(valid){touch=null;if(reduce){commit(G);clearTmp();T=0}else{anim=1;T=0;last=0;kick()}}else clearTmp()}touch=null;draw();msg()};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+function setMode(m){mode=m;b0.setAttribute('aria-pressed',m==='fold');b1.setAttribute('aria-pressed',m==='rot');cv.style.cursor=m==='fold'?'crosshair':'grab'}
+b0.addEventListener('click',()=>setMode('fold'));b1.addEventListener('click',()=>setMode('rot'));
+$('un').addEventListener('click',()=>{if(!hist.length||anim!==0)return;clearTmp();const h=hist[hist.length-1];
+if(reduce){hist.pop();pieces=h.prev;draw();msg();return}
+G=h.g;T=1;anim=-1;last=0;kick()});
+$('rs').addEventListener('click',()=>{pieces=init();hist=[];clearTmp();T=0;anim=0;draw();msg()});
+window.addEventListener('resize',draw);
+draw();msg();
+</script>
